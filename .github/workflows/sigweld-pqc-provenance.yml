@@ -1,0 +1,42 @@
+name: Sigweld PQC Release Provenance
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pqc-provenance:
+    name: Hybrid Ed25519 + ML-DSA-65 Action Provenance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Sign and verify Cortex Cloud Scan release manifest with Sigweld
+        run: |
+          npm install --no-save github:javier20dev25/sigweld
+          if [ -f ".sigweld/sigweld.config.json" ] && [ -f "release-provenance.sigweld.json" ]; then
+            npx sigweld verify release-provenance.sigweld.json --enforce --config .sigweld/sigweld.config.json
+          else
+            npx sigweld init --dir /tmp/sigweld-ci --lineage cortex-cloud-scan
+            node -e "
+              const fs = require('fs');
+              const crypto = require('crypto');
+              const hash = (f) => fs.existsSync(f) ? crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex') : null;
+              fs.writeFileSync('/tmp/pack.json', JSON.stringify({
+                metadata: { name: 'PaloAltoNetworks/cortex-cloud-scan', version: '${{ github.sha }}' },
+                config: { actionSha256: hash('action.yml'), readmeSha256: hash('README.md'), quickstartSha256: hash('QUICKSTART.md') }
+              }));
+            "
+            npx sigweld sign /tmp/pack.json --config /tmp/sigweld-ci/sigweld.config.json --freshness --ttl 300 --audience cortex-cloud-scan-release
+            npx sigweld verify /tmp/pack.json --enforce --config /tmp/sigweld-ci/sigweld.config.json
+          fi

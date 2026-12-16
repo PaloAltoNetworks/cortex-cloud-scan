@@ -9,6 +9,7 @@ A GitHub Action wrapper for the Cortex CLI that enables security scanning for Co
 - **Code Security**: Scan source code for secrets, IaC misconfigurations, and dependency vulnerabilities (SCA)
 - **Container Workload Protection**: Scan container images for vulnerabilities and malware
 - **API Security**: Test APIs for security vulnerabilities and misconfigurations
+- **Supply-Chain Attestation**: Sign container images, generate SLSA provenance attestations, and verify them
 - **Automatic Installation**: Cortexcli is automatically downloaded from the Cortex API using your credentials
 
 ## How It Works
@@ -66,6 +67,34 @@ This action uses your Cortex API credentials to download the latest cortexcli bi
     api-spec-file: ./openapi.yaml
 ```
 
+### Sign and Verify a Container Image
+
+```yaml
+- name: Sign image with Cortex attestation
+  uses: PaloAltoNetworks/cortex-cloud-scan@v1
+  with:
+    scan-type: attest
+    attest-command: sign
+    api-base-url: ${{ secrets.CORTEX_API_BASE_URL }}
+    api-key: ${{ secrets.CORTEX_API_KEY }}
+    api-key-id: ${{ secrets.CORTEX_API_KEY_ID }}
+    image: ghcr.io/my-org/myapp@${{ steps.build.outputs.digest }}
+    signing-key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+    signing-key-password: ${{ secrets.COSIGN_PASSWORD }}
+    upload: true
+
+- name: Verify image signature
+  uses: PaloAltoNetworks/cortex-cloud-scan@v1
+  with:
+    scan-type: attest
+    attest-command: verify
+    api-base-url: ${{ secrets.CORTEX_API_BASE_URL }}
+    api-key: ${{ secrets.CORTEX_API_KEY }}
+    api-key-id: ${{ secrets.CORTEX_API_KEY_ID }}
+    image: ghcr.io/my-org/myapp@${{ steps.build.outputs.digest }}
+    public-key: my-registered-key   # tenant key name, PEM path, or PEM content
+```
+
 ## Inputs
 
 ### Required for All Scans
@@ -75,7 +104,7 @@ This action uses your Cortex API credentials to download the latest cortexcli bi
 | `api-base-url` | Cortex Cloud API base URL |
 | `api-key` | Cortex Cloud API key |
 | `api-key-id` | Cortex Cloud API key ID |
-| `scan-type` | Type of scan: `code`, `image`, or `api` |
+| `scan-type` | Type of scan: `code`, `image`, `api`, or `attest` |
 
 ### Code Security Options
 
@@ -126,6 +155,33 @@ This action uses your Cortex API credentials to download the latest cortexcli bi
 | `concurrency` | Concurrency limit for scan requests | `5` |
 | `api-output-file` | Output path for report file | - |
 
+### Supply-Chain Attestation Options
+
+Used when `scan-type: attest`. The image reference is taken from the `image` input.
+
+| Input | Commands | Description | Default |
+|-------|----------|-------------|---------|
+| `attest-command` | all | `sign`, `attach`, `verify`, or `verify-attestation` | - |
+| `image` | all | Image reference to sign/verify (prefer a digest reference) | - |
+| `signing-key` | `sign` | Cosign private key: a file path, or the PEM content itself (e.g. a secret) | - |
+| `signing-key-password` | `sign` | Password for an encrypted signing key (sets `COSIGN_PASSWORD`) | - |
+| `from-daemon` | `sign` | Read `image` from the local Docker daemon instead of a registry | `false` |
+| `oci-layout` | `sign` | Path to an OCI image layout directory to sign | - |
+| `tarball` | `sign` | Path to a `docker save` tarball to sign | - |
+| `upload` | `sign` | Push the signature and attestation to the registry | `false` |
+| `attest-output-dir` | `sign` | Where to write `.sig`/`.att` files when `upload` is `false` | `.` |
+| `signature-file` | `attach` | Path to the `.sig` file to publish | - |
+| `attestation-file` | `attach` | Path to the `.att` file to publish | - |
+| `public-key` | `verify`, `verify-attestation` | Name of a key registered in the tenant, a PEM file path, or PEM content | - |
+| `predicate-type` | `verify-attestation` | Predicate to extract | `slsa-provenance` |
+| `predicate-output-file` | `verify-attestation` | Write the extracted predicate to this file as JSON | - |
+
+When `signing-key` or `public-key` contains PEM content, it is written to a private temporary file for the duration of the step and deleted afterwards.
+
+Registry pushes (`sign` with `upload: true`, and `attach`) use your existing registry credentials, so log in first (e.g. with `docker/login-action`).
+
+Signing-key management (`cortexcli attest setting register-key`, `update-key`, etc.) is a one-time tenant administration task and is not exposed by this action; register your public key before using it by name in `public-key`.
+
 ### Common Options
 
 | Input | Description | Default |
@@ -142,9 +198,10 @@ This action uses your Cortex API credentials to download the latest cortexcli bi
 
 | Output | Description |
 |--------|-------------|
-| `scan-result` | Path to scan result file (if output file was specified) |
+| `scan-result` | Path to scan result file (if output file was specified, including `predicate-output-file`) |
 | `exit-code` | Exit code from the scan |
 | `support-bundle` | Path to support bundle file (if support was enabled) |
+| `attest-output-dir` | Directory containing the `.sig`/`.att` files (`attest sign` with `upload: false`) |
 
 ## Complete Examples
 

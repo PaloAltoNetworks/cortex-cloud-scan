@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Supply-chain attestation support via `scan-type: attest` (requires a cortexcli release with the `attest` command)
+  - `sign`: sign an image and generate a SLSA provenance attestation (registry, local daemon, OCI layout, or tarball)
+  - `attach`: publish a signature/attestation produced earlier with `upload: false`
+  - `verify` / `verify-attestation`: verify a signature or attestation against a PEM key or a tenant-registered key, optionally extracting the predicate
+  - Signing and public keys can be given as file paths or as PEM content straight from secrets
+- New `attest-output-dir` output
+
 ## [1.0.0] - 2024-XX-XX
 
 ### Added

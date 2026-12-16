@@ -20,7 +20,7 @@ inputs:
 
   # Module Selection (Required)
   scan-type:
-    description: 'Type of scan to perform: code, image, or api'
+    description: 'Type of scan to perform: code, image, api, or attest'
     required: true
 
   # Code Security Options
@@ -82,7 +82,7 @@ inputs:
 
   # Container Workload Protection Options
   image:
-    description: '[Image] Container image name to scan'
+    description: '[Image/Attest] Container image name to scan, or image reference to sign/verify'
     required: false
   archive:
     description: '[Image] Scan from archive file (true/false)'
@@ -140,6 +140,50 @@ inputs:
     description: '[API] Output path for report file'
     required: false
 
+  # Supply-Chain Attestation Options
+  attest-command:
+    description: '[Attest] Attestation command: sign, attach, verify, or verify-attestation'
+    required: false
+  signing-key:
+    description: '[Attest] Cosign private key for sign: a file path or the PEM content itself (e.g. from a secret)'
+    required: false
+  signing-key-password:
+    description: '[Attest] Password for an encrypted signing key (exported as COSIGN_PASSWORD)'
+    required: false
+  public-key:
+    description: '[Attest] Key for verify/verify-attestation: PEM file path, PEM content, or the name of a key registered in the tenant'
+    required: false
+  from-daemon:
+    description: '[Attest] sign: read the image from the local Docker daemon instead of a registry (true/false)'
+    required: false
+    default: 'false'
+  oci-layout:
+    description: '[Attest] sign: path to an OCI image layout directory to sign'
+    required: false
+  tarball:
+    description: '[Attest] sign: path to a `docker save` tarball to sign'
+    required: false
+  upload:
+    description: '[Attest] sign: push the signature and attestation to the registry (true/false)'
+    required: false
+    default: 'false'
+  attest-output-dir:
+    description: '[Attest] sign: directory for the .sig/.att files when upload is false'
+    required: false
+  signature-file:
+    description: '[Attest] attach: path to the .sig file to publish'
+    required: false
+  attestation-file:
+    description: '[Attest] attach: path to the .att file to publish'
+    required: false
+  predicate-type:
+    description: '[Attest] verify-attestation: predicate to extract'
+    required: false
+    default: 'slsa-provenance'
+  predicate-output-file:
+    description: '[Attest] verify-attestation: write the extracted predicate to this file as JSON'
+    required: false
+
   # Common Options
   ca-certificate:
     description: 'Path to CA certificate for proxy/TLS inspection'
@@ -169,6 +213,9 @@ outputs:
   support-bundle:
     description: 'Path to support bundle file (if support was enabled)'
     value: ${{ steps.scan.outputs.support-bundle }}
+  attest-output-dir:
+    description: 'Directory containing the .sig/.att files (attest sign with upload=false)'
+    value: ${{ steps.scan.outputs.attest-output-dir }}
 
 runs:
   using: 'composite'
@@ -176,8 +223,8 @@ runs:
     - name: Validate inputs
       shell: bash
       run: |
-        if [[ "${{ inputs.scan-type }}" != "code" && "${{ inputs.scan-type }}" != "image" && "${{ inputs.scan-type }}" != "api" ]]; then
-          echo "Error: scan-type must be one of: code, image, api"
+        if [[ "${{ inputs.scan-type }}" != "code" && "${{ inputs.scan-type }}" != "image" && "${{ inputs.scan-type }}" != "api" && "${{ inputs.scan-type }}" != "attest" ]]; then
+          echo "Error: scan-type must be one of: code, image, api, attest"
           exit 1
         fi
 
@@ -203,6 +250,38 @@ runs:
             echo "Error: For API scans, both 'scanned-app-url' and 'api-spec-file' inputs are required"
             exit 1
           fi
+        fi
+
+        # Validate attestation inputs
+        if [[ "${{ inputs.scan-type }}" == "attest" ]]; then
+          case "${{ inputs.attest-command }}" in
+            sign)
+              if [[ -z "${{ inputs.image }}" && -z "${{ inputs.oci-layout }}" && -z "${{ inputs.tarball }}" ]]; then
+                echo "Error: For 'attest sign', one of 'image', 'oci-layout', or 'tarball' is required"
+                exit 1
+              fi
+              if [[ "${{ inputs.signing-key != '' }}" != "true" ]]; then
+                echo "Error: For 'attest sign', 'signing-key' is required"
+                exit 1
+              fi
+              ;;
+            attach)
+              if [[ -z "${{ inputs.image }}" || -z "${{ inputs.signature-file }}" || -z "${{ inputs.attestation-file }}" ]]; then
+                echo "Error: For 'attest attach', 'image', 'signature-file', and 'attestation-file' are required"
+                exit 1
+              fi
+              ;;
+            verify|verify-attestation)
+              if [[ -z "${{ inputs.image }}" || "${{ inputs.public-key != '' }}" != "true" ]]; then
+                echo "Error: For 'attest ${{ inputs.attest-command }}', both 'image' and 'public-key' are required"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "Error: For attest, 'attest-command' must be one of: sign, attach, verify, verify-attestation"
+              exit 1
+              ;;
+          esac
         fi
 
     - name: Setup cortexcli
@@ -305,6 +384,20 @@ runs:
     - name: Run Cortex scan
       id: scan
       shell: bash
+      env:
+        # Attestation inputs are passed via env (not ${{ }} interpolation) so that
+        # key material and paths containing special characters are handled safely.
+        ATTEST_IMAGE: ${{ inputs.image }}
+        ATTEST_SIGNING_KEY: ${{ inputs.signing-key }}
+        ATTEST_SIGNING_KEY_PASSWORD: ${{ inputs.signing-key-password }}
+        ATTEST_PUBLIC_KEY: ${{ inputs.public-key }}
+        ATTEST_OCI_LAYOUT: ${{ inputs.oci-layout }}
+        ATTEST_TARBALL: ${{ inputs.tarball }}
+        ATTEST_OUTPUT_DIR: ${{ inputs.attest-output-dir }}
+        ATTEST_SIGNATURE_FILE: ${{ inputs.signature-file }}
+        ATTEST_ATTESTATION_FILE: ${{ inputs.attestation-file }}
+        ATTEST_PREDICATE_TYPE: ${{ inputs.predicate-type }}
+        ATTEST_PREDICATE_OUTPUT_FILE: ${{ inputs.predicate-output-file }}
       run: |
         set +e  # Don't exit on error, we want to capture the exit code
 
@@ -346,12 +439,12 @@ runs:
         fi
 
         # Add soft-fail for code/image scans
-        if [[ "${{ inputs.scan-type }}" != "api" && "${{ inputs.soft-fail }}" == "true" ]]; then
+        if [[ ( "${{ inputs.scan-type }}" == "code" || "${{ inputs.scan-type }}" == "image" ) && "${{ inputs.soft-fail }}" == "true" ]]; then
           CMD="$CMD --soft-fail"
         fi
 
         # Add no-fail-on-crash for code/image scans
-        if [[ "${{ inputs.scan-type }}" != "api" && "${{ inputs.no-fail-on-crash }}" == "true" ]]; then
+        if [[ ( "${{ inputs.scan-type }}" == "code" || "${{ inputs.scan-type }}" == "image" ) && "${{ inputs.no-fail-on-crash }}" == "true" ]]; then
           CMD="$CMD --no-fail-on-crash"
         fi
 
@@ -420,6 +513,62 @@ runs:
             [[ -n "${{ inputs.concurrency }}" ]] && CMD="$CMD --concurrency ${{ inputs.concurrency }}"
             [[ -n "${{ inputs.api-output-file }}" ]] && CMD="$CMD --output-file ${{ inputs.api-output-file }}"
             ;;
+
+          attest)
+            # Keys may be given as a path or as PEM content (e.g. straight from a secret).
+            # PEM content is written to a private temp file that is removed on exit.
+            KEY_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/cortex-attest.XXXXXX")
+            chmod 700 "$KEY_DIR"
+            trap 'rm -rf "$KEY_DIR"' EXIT
+            resolve_key() {
+              local value="$1" name="$2"
+              if [[ "$value" == *"-----BEGIN "* ]]; then
+                ( umask 077; printf '%s\n' "$value" > "$KEY_DIR/$name" )
+                echo "$KEY_DIR/$name"
+              else
+                echo "$value"
+              fi
+            }
+            # Quote every user-supplied value so it survives eval intact
+            q() { printf '%q' "$1"; }
+
+            case "${{ inputs.attest-command }}" in
+              sign)
+                CMD="$CMD attest sign"
+                SIGNING_KEY_PATH=$(resolve_key "$ATTEST_SIGNING_KEY" cosign.key)
+                CMD="$CMD --key $(q "$SIGNING_KEY_PATH")"
+                [[ -n "$ATTEST_SIGNING_KEY_PASSWORD" ]] && export COSIGN_PASSWORD="$ATTEST_SIGNING_KEY_PASSWORD"
+                [[ -n "$ATTEST_IMAGE" ]] && CMD="$CMD --image $(q "$ATTEST_IMAGE")"
+                [[ "${{ inputs.from-daemon }}" == "true" ]] && CMD="$CMD --from-daemon"
+                [[ -n "$ATTEST_OCI_LAYOUT" ]] && CMD="$CMD --oci-layout $(q "$ATTEST_OCI_LAYOUT")"
+                [[ -n "$ATTEST_TARBALL" ]] && CMD="$CMD --tarball $(q "$ATTEST_TARBALL")"
+                if [[ "${{ inputs.upload }}" == "true" ]]; then
+                  CMD="$CMD --upload"
+                else
+                  ATTEST_OUTPUT_DIR="${ATTEST_OUTPUT_DIR:-.}"
+                  mkdir -p "$ATTEST_OUTPUT_DIR"
+                  CMD="$CMD --output-dir $(q "$ATTEST_OUTPUT_DIR")"
+                  echo "attest-output-dir=$ATTEST_OUTPUT_DIR" >> $GITHUB_OUTPUT
+                fi
+                ;;
+              attach)
+                CMD="$CMD attest attach"
+                CMD="$CMD --image $(q "$ATTEST_IMAGE")"
+                CMD="$CMD --signature $(q "$ATTEST_SIGNATURE_FILE")"
+                CMD="$CMD --attestation $(q "$ATTEST_ATTESTATION_FILE")"
+                ;;
+              verify|verify-attestation)
+                CMD="$CMD attest ${{ inputs.attest-command }}"
+                PUBLIC_KEY_REF=$(resolve_key "$ATTEST_PUBLIC_KEY" cosign.pub)
+                CMD="$CMD --image $(q "$ATTEST_IMAGE")"
+                CMD="$CMD --key $(q "$PUBLIC_KEY_REF")"
+                if [[ "${{ inputs.attest-command }}" == "verify-attestation" ]]; then
+                  [[ -n "$ATTEST_PREDICATE_TYPE" ]] && CMD="$CMD --type $(q "$ATTEST_PREDICATE_TYPE")"
+                  [[ -n "$ATTEST_PREDICATE_OUTPUT_FILE" ]] && CMD="$CMD --output $(q "$ATTEST_PREDICATE_OUTPUT_FILE")"
+                fi
+                ;;
+            esac
+            ;;
         esac
 
         echo "Executing: $CMD"
@@ -433,6 +582,8 @@ runs:
           echo "result-file=${{ inputs.output-file-path }}" >> $GITHUB_OUTPUT
         elif [[ -n "${{ inputs.api-output-file }}" ]]; then
           echo "result-file=${{ inputs.api-output-file }}" >> $GITHUB_OUTPUT
+        elif [[ "${{ inputs.scan-type }}" == "attest" && -n "$ATTEST_PREDICATE_OUTPUT_FILE" ]]; then
+          echo "result-file=$ATTEST_PREDICATE_OUTPUT_FILE" >> $GITHUB_OUTPUT
         fi
 
         # Capture support logs if --support flag was used

@@ -1,0 +1,86 @@
+name: Build, Sign, and Verify Container Image
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-sign-verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      # Sign by digest so the signature is bound to the exact image that was built
+      - name: Sign image and generate SLSA provenance
+        uses: PaloAltoNetworks/cortex-cloud-scan@v1
+        with:
+          scan-type: attest
+          attest-command: sign
+          api-base-url: ${{ secrets.CORTEX_API_BASE_URL }}
+          api-key: ${{ secrets.CORTEX_API_KEY }}
+          api-key-id: ${{ secrets.CORTEX_API_KEY_ID }}
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          signing-key: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          signing-key-password: ${{ secrets.COSIGN_PASSWORD }}
+          upload: true
+
+      - name: Verify image signature
+        uses: PaloAltoNetworks/cortex-cloud-scan@v1
+        with:
+          scan-type: attest
+          attest-command: verify
+          api-base-url: ${{ secrets.CORTEX_API_BASE_URL }}
+          api-key: ${{ secrets.CORTEX_API_KEY }}
+          api-key-id: ${{ secrets.CORTEX_API_KEY_ID }}
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          # Name of the public key registered in your Cortex tenant
+          public-key: ${{ vars.CORTEX_ATTEST_KEY_NAME }}
+
+      - name: Verify attestation and extract provenance
+        id: provenance
+        uses: PaloAltoNetworks/cortex-cloud-scan@v1
+        with:
+          scan-type: attest
+          attest-command: verify-attestation
+          api-base-url: ${{ secrets.CORTEX_API_BASE_URL }}
+          api-key: ${{ secrets.CORTEX_API_KEY }}
+          api-key-id: ${{ secrets.CORTEX_API_KEY_ID }}
+          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          public-key: ${{ vars.CORTEX_ATTEST_KEY_NAME }}
+          predicate-type: slsa-provenance
+          predicate-output-file: slsa-provenance.json
+
+      - name: Upload provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: slsa-provenance
+          path: ${{ steps.provenance.outputs.scan-result }}

@@ -405,9 +405,14 @@ runs:
         export CORTEX_API_BASE_URL="${{ inputs.api-base-url }}"
         export CORTEX_API_KEY="${{ inputs.api-key }}"
         export CORTEX_API_KEY_ID="${{ inputs.api-key-id }}"
-        export CORTEX_UPLOAD_MODE="${{ inputs.upload-mode }}"
-        export CORTEX_SOFT_FAIL="${{ inputs.soft-fail }}"
-        export CORTEX_NO_FAIL_ON_CRASH="${{ inputs.no-fail-on-crash }}"
+        # Module-specific settings: the attest module rejects these, even via env
+        if [[ "${{ inputs.scan-type }}" != "attest" ]]; then
+          export CORTEX_UPLOAD_MODE="${{ inputs.upload-mode }}"
+          export CORTEX_SOFT_FAIL="${{ inputs.soft-fail }}"
+          export CORTEX_NO_FAIL_ON_CRASH="${{ inputs.no-fail-on-crash }}"
+        else
+          unset CORTEX_UPLOAD_MODE CORTEX_SOFT_FAIL CORTEX_NO_FAIL_ON_CRASH
+        fi
 
         # Set proxy if provided
         if [[ -n "${{ inputs.http-proxy }}" ]]; then
